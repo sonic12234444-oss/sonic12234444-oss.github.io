@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Load an authorized Eaglercraft client ZIP locally in your browser.">
+  <title>Eaglercraft 26.2 Launcher</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #101510;
+      color: #f3f5ef;
+    }
+    * { box-sizing: border-box; }
+    body {
+      min-height: 100vh;
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: radial-gradient(ellipse at top, #263c29, transparent 55%), #101510;
+    }
+    main { width: min(1100px, 100%); }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    h1 { margin: 0; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; }
+    button {
+      border: 0;
+      border-radius: 8px;
+      padding: 10px 15px;
+      background: #8bc34a;
+      color: #14200f;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:disabled { cursor: not-allowed; opacity: .5; }
+    .game {
+      position: relative;
+      overflow: hidden;
+      aspect-ratio: 16 / 9;
+      min-height: 300px;
+      border: 1px solid #536653;
+      border-radius: 12px;
+      background: #080b08;
+      box-shadow: 0 18px 60px #0008;
+    }
+    iframe { display: block; width: 100%; height: 100%; border: 0; }
+    .setup {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      text-align: center;
+      background: #080b08;
+    }
+    .setup[hidden] { display: none; }
+    .setup-box { max-width: 560px; }
+    .error { color: #ffb4a6; }
+    @media (max-width: 600px) {
+      body { padding: 14px; }
+      header { align-items: flex-start; flex-direction: column; }
+      .game { min-height: 240px; aspect-ratio: 4 / 3; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Eaglercraft 26.2</h1>
+      <div class="controls">
+        <input id="zipFile" type="file" accept=".zip,application/zip" hidden>
+        <button id="choose" type="button">Load client ZIP</button>
+        <button id="fullscreen" type="button" disabled>Fullscreen</button>
+      </div>
+    </header>
+
+    <section class="game" aria-label="Game">
+      <iframe id="game" title="Eaglercraft 26.2" allow="fullscreen; gamepad" allowfullscreen hidden></iframe>
+      <div id="setup" class="setup">
+        <div class="setup-box">
+          <h2>Load your game</h2>
+          <p>Choose a ZIP containing an authorized client. Its <code>index.html</code> must be at the ZIP root or inside one top-level folder.</p>
+          <p>The ZIP is processed in your browser and is not uploaded to this website. Some clients that require server-side features may not run from a local ZIP.</p>
+          <p id="error" class="error" role="alert"></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script>
+    const zipInput = document.getElementById("zipFile");
+    const chooseButton = document.getElementById("choose");
+    const fullscreenButton = document.getElementById("fullscreen");
+    const game = document.getElementById("game");
+    const setup = document.getElementById("setup");
+    const error = document.getElementById("error");
+    let objectUrls = [];
+
+    chooseButton.addEventListener("click", () => zipInput.click());
+
+    zipInput.addEventListener("change", async () => {
+      const file = zipInput.files && zipInput.files[0];
+      if (!file) return;
+      error.textContent = "";
+      chooseButton.disabled = true;
+      chooseButton.textContent = "Loading…";
+      clearObjectUrls();
+
+      try {
+        if (!window.JSZip) throw new Error("The ZIP library could not be loaded. Check your internet connection and try again.");
+        const zip = await JSZip.loadAsync(file);
+        const entries = Object.values(zip.files);
+        const htmlEntry = entries.find(entry =>
+          !entry.dir && entry.name.replace(/\\/g, "/").toLowerCase().match(/(^|\/)index\.html$/)
+        );
+        if (!htmlEntry) throw new Error("No index.html was found in the ZIP.");
+
+        const htmlPath = htmlEntry.name.replace(/\\/g, "/");
+        const root = htmlPath.slice(0, htmlPath.lastIndexOf("index.html"));
+        const urlMap = new Map();
+
+        for (const entry of entries) {
+          if (entry.dir) continue;
+          const normalized = entry.name.replace(/\\/g, "/");
+          if (!normalized.startsWith(root)) continue;
+          const relative = normalized.slice(root.length);
+          if (!relative || relative.split("/").includes("..")) continue;
+          const blob = await entry.async("blob");
+          const mime = guessMimeType(relative);
+          const url = URL.createObjectURL(mime ? new Blob([blob], { type: mime }) : blob);
+          objectUrls.push(url);
+          urlMap.set(relative, url);
+        }
+
+        let html = await htmlEntry.async("text");
+        html = html.replace(/\b(src|href|poster)\s*=\s*(["'])([^"']+)\2/gi, (match, attr, quote, target) => {
+          if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(target)) return match;
+          const clean = decodeURIComponent(target.split(/[?#]/)[0]).replace(/^\.\//, "");
+          const resolved = urlMap.get(clean);
+          return resolved ? `${attr}=${quote}${resolved}${quote}` : match;
+        });
+        html = html.replace(/url\(\s*(["']?)([^)'" ]+)\1\s*\)/gi, (match, quote, target) => {
+          if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(target)) return match;
+          const clean = decodeURIComponent(target.split(/[?#]/)[0]).replace(/^\.\//, "");
+          const resolved = urlMap.get(clean);
+          return resolved ? `url("${resolved}")` : match;
+        });
+
+        const htmlUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+        objectUrls.push(htmlUrl);
+        game.src = htmlUrl;
+        game.hidden = false;
+        setup.hidden = true;
+        fullscreenButton.disabled = false;
+        chooseButton.textContent = "Load another ZIP";
+      } catch (caughtError) {
+        error.textContent = caughtError.message || "Could not load the client ZIP.";
+        game.hidden = true;
+        setup.hidden = false;
+      } finally {
+        chooseButton.disabled = false;
+        zipInput.value = "";
+      }
+    });
+
+    fullscreenButton.addEventListener("click", () => {
+      if (game.requestFullscreen) game.requestFullscreen();
+    });
+
+    function clearObjectUrls() {
+      game.removeAttribute("src");
+      for (const url of objectUrls) URL.revokeObjectURL(url);
+      objectUrls = [];
+    }
+
+    function guessMimeType(path) {
+      const extension = path.split(".").pop().toLowerCase();
+      const types = {
+        html: "text/html", js: "text/javascript", mjs: "text/javascript",
+        css: "text/css", json: "application/json", wasm: "application/wasm",
+        png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
+        svg: "image/svg+xml", ico: "image/x-icon", mp3: "audio/mpeg",
+        ogg: "audio/ogg", wav: "audio/wav", woff: "font/woff",
+        woff2: "font/woff2", ttf: "font/ttf", txt: "text/plain"
+      };
+      return types[extension] || "application/octet-stream";
+    }
+  </script>
+</body>
+</html>
